@@ -1,0 +1,13 @@
+Name,Mean (ps),2*Stdev (ps),Allocated,Copied,Peak Memory
+All.countdown.1000.effectful (local/static).shallow,7614282,150150,16792,3,6291456
+All.countdown.1000.effectful (local/static).deep,8299015,406444,23594,14,6291456
+All.countdown.1000.effectful (local/dynamic).shallow,39206388,2267296,137615,35,6291456
+All.countdown.1000.effectful (local/dynamic).deep,42390309,4124140,144856,114,6291456
+All.countdown.1000.effectful (local/dynamic/labeled/send).shallow,38211456,695908,137609,34,6291456
+All.countdown.1000.effectful (local/dynamic/labeled/send).deep,40688780,1963388,144856,114,6291456
+All.countdown.1000.effectful (shared/static).shallow,38457166,3599418,120903,25,6291456
+All.countdown.1000.effectful (shared/static).deep,36741735,2514582,127704,82,6291456
+All.countdown.1000.effectful (shared/dynamic).shallow,69084038,6635458,241726,66,6291456
+All.countdown.1000.effectful (shared/dynamic).deep,68575118,3347546,248943,198,6291456
+All.countdown.1000.effectful (shared/dynamic/labeled/send).shallow,71300335,6887956,241692,61,6291456
+All.countdown.1000.effectful (shared/dynamic/labeled/send).deep,61894458,5564010,248966,203,6291456

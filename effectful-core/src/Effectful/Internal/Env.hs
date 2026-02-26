@@ -1,6 +1,7 @@
 {-# LANGUAGE AllowAmbiguousTypes #-}
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE MagicHash #-}
+{-# LANGUAGE ScopedTypeVariables #-}
 {-# LANGUAGE UnboxedTuples #-}
 {-# OPTIONS_HADDOCK not-home #-}
 module Effectful.Internal.Env
@@ -60,8 +61,15 @@ import Data.IORef.Strict
 import Data.Primitive.PrimArray
 import Data.Primitive.SmallArray
 import Data.Primitive.Types
-import GHC.Exts ((*#), (+#))
+import GHC.Exts
+  ( (*#)
+  , (+#)
+  , Strict#
+  , fromStrict#
+  , toStrict#
+  )
 import GHC.Stack
+import Unsafe.Coerce (unsafeCoerce)
 
 import Effectful.Internal.Effect
 import Effectful.Internal.Utils
@@ -172,8 +180,8 @@ fromAnyRelinker (AnyRelinker f) = fromAny f
 data StorageData = StorageData
   { sdSize      :: !Int
   , sdVersions  :: !(MutablePrimArray RealWorld Version)
-  , sdEffects   :: !(SmallMutableArray RealWorld AnyEffect)
-  , sdRelinkers :: !(SmallMutableArray RealWorld AnyRelinker)
+  , sdEffects   :: !(SmallMutableArray RealWorld (Strict# AnyEffect))
+  , sdRelinkers :: !(SmallMutableArray RealWorld (Strict# AnyRelinker))
   }
 
 -- | Make a shallow copy of the 'StorageData'.
@@ -182,15 +190,15 @@ data StorageData = StorageData
 copyStorageData :: HasCallStack => StorageData -> IO StorageData
 copyStorageData (StorageData storageSize vs0 es0 fs0) = do
   vsSize <- getSizeofMutablePrimArray  vs0
-  esSize <- getSizeofSmallMutableArray es0
-  fsSize <- getSizeofSmallMutableArray fs0
+  esSize <- unliftedGetSizeofSmallMutableArray es0
+  fsSize <- unliftedGetSizeofSmallMutableArray fs0
   when (vsSize /= esSize) $ do
     error $ "vsSize (" ++ show vsSize ++ ") /= esSize (" ++ show esSize ++ ")"
   when (esSize /= fsSize) $ do
     error $ "esSize (" ++ show esSize ++ ") /= fsSize (" ++ show fsSize ++ ")"
   vs <- cloneMutablePrimArray  vs0 0 vsSize
-  es <- cloneSmallMutableArray es0 0 esSize
-  fs <- cloneSmallMutableArray fs0 0 fsSize
+  es <- unliftedCloneSmallMutableArray es0 0 esSize
+  fs <- unliftedCloneSmallMutableArray fs0 0 fsSize
   pure $ StorageData storageSize vs es fs
 
 -- | Restore a shallow copy of the 'StorageData'.
@@ -260,8 +268,8 @@ cloneEnv (Env offset refs storage0) = do
         0 -> pure ()
         k -> do
           let i = k - 1
-          Relinker relinker <- fromAnyRelinker <$> readSmallArray fs i
-          readSmallArray es i
+          Relinker relinker <- fromAnyRelinker <$> unliftedReadSmallArray fs i
+          unliftedReadSmallArray es i
             >>= relinker (relinkEnv storage) . fromAnyEffect
             >>= writeSmallArray' es i . toAnyEffect
           relinkEffects i
@@ -388,7 +396,7 @@ getEnv
   -> IO (EffectRep (DispatchOf e) e)
 getEnv env = do
   (i, es) <- getLocation @e env
-  fromAnyEffect <$> readSmallArray es i
+  fromAnyEffect <$> unliftedReadSmallArray es i
 
 -- | Replace the data type in the environment with a new value (in place).
 putEnv
@@ -408,7 +416,7 @@ stateEnv
   -> IO a
 stateEnv env f = do
   (i, es) <- getLocation @e env
-  (a, e) <- f . fromAnyEffect <$> readSmallArray es i
+  (a, e) <- f . fromAnyEffect <$> unliftedReadSmallArray es i
   writeSmallArray' es i (toAnyEffect e)
   pure a
 
@@ -420,14 +428,14 @@ modifyEnv
   -> IO ()
 modifyEnv env f = do
   (i, es) <- getLocation @e env
-  e <- f . fromAnyEffect <$> readSmallArray es i
+  e <- f . fromAnyEffect <$> unliftedReadSmallArray es i
   writeSmallArray' es i (toAnyEffect e)
 
 -- | Determine location of the effect in the environment.
 getLocation
   :: forall e es. (HasCallStack, e :> es)
   => Env es
-  -> IO (Int, SmallMutableArray RealWorld AnyEffect)
+  -> IO (Int, SmallMutableArray RealWorld (Strict# AnyEffect))
 getLocation (Env offset refs storage) = do
   Storage _ (StorageData _ vs es _) <- readIORef' storage
   storageVersion <- readPrimArray vs ref
@@ -453,8 +461,8 @@ emptyStorage = Storage initialVersion <$> storageData
   where
     storageData = StorageData 0
       <$> newPrimArray 0
-      <*> newSmallArray 0 undefinedEffect
-      <*> newSmallArray 0 undefinedRelinker
+      <*> unliftedNewSmallArray 0 (toStrict# undefinedEffect)
+      <*> unliftedNewSmallArray 0 (toStrict# undefinedRelinker)
 
 -- | Insert an effect into the storage and return its reference.
 insertEffect
@@ -466,7 +474,7 @@ insertEffect
   -> IO Ref
 insertEffect storage e f = do
   Storage version (StorageData size vs0 es0 fs0) <- readIORef' storage
-  len0 <- getSizeofSmallMutableArray es0
+  len0 <- unliftedGetSizeofSmallMutableArray es0
   case size `compare` len0 of
     GT -> error $ "size (" ++ show size ++ ") > len0 (" ++ show len0 ++ ")"
     LT -> do
@@ -479,11 +487,11 @@ insertEffect storage e f = do
     EQ -> do
       let len = growCapacity len0
       vs <- newPrimArray len
-      es <- newSmallArray len undefinedEffect
-      fs <- newSmallArray len undefinedRelinker
+      es <- unliftedNewSmallArray len (toStrict# undefinedEffect)
+      fs <- unliftedNewSmallArray len (toStrict# undefinedRelinker)
       copyMutablePrimArray  vs 0 vs0 0 size
-      copySmallMutableArray es 0 es0 0 size
-      copySmallMutableArray fs 0 fs0 0 size
+      unliftedCopySmallMutableArray es 0 es0 0 size
+      unliftedCopySmallMutableArray fs 0 fs0 0 size
       writePrimArray   vs size version
       writeSmallArray' es size (toAnyEffect e)
       writeSmallArray' fs size (toAnyRelinker f)
@@ -503,8 +511,8 @@ deleteEffect storage (Ref ref version) = do
     error $ "version (" ++ show version ++ ") /= storageVersion ("
          ++ show storageVersion ++ ")\n"
   writePrimArray  vs ref undefinedVersion
-  writeSmallArray es ref undefinedEffect
-  writeSmallArray fs ref undefinedRelinker
+  unliftedWriteSmallArray es ref undefinedEffect
+  unliftedWriteSmallArray fs ref undefinedRelinker
   writeIORef' storage $ Storage currentVersion (StorageData (size - 1) vs es fs)
 
 -- | Relink the environment to use the new storage.
@@ -537,8 +545,52 @@ undefinedRelinker = toAnyRelinker $ Relinker $ \_ _ -> do
     creationCallStack = callStack
 
 -- | A strict version of 'writeSmallArray'.
-writeSmallArray' :: SmallMutableArray RealWorld a -> Int -> a -> IO ()
-writeSmallArray' arr i a = a `seq` writeSmallArray arr i a
+writeSmallArray' :: SmallMutableArray RealWorld (Strict# a) -> Int -> a -> IO ()
+writeSmallArray' arr i a = a `seq` unliftedWriteSmallArray arr i a
+
+unliftedNewSmallArray
+  :: forall a. Int -> Strict# a -> IO (SmallMutableArray RealWorld (Strict# a))
+unliftedNewSmallArray n x =
+  unsafeCoerce (newSmallArray n (fromStrict# x) :: IO (SmallMutableArray RealWorld a))
+
+unliftedReadSmallArray
+  :: SmallMutableArray RealWorld (Strict# a) -> Int -> IO a
+unliftedReadSmallArray arr i =
+  readSmallArray (unsafeCoerce arr) i
+
+unliftedWriteSmallArray
+  :: SmallMutableArray RealWorld (Strict# a) -> Int -> a -> IO ()
+unliftedWriteSmallArray arr i x =
+  writeSmallArray (unsafeCoerce arr) i x
+
+unliftedCloneSmallMutableArray
+  :: forall a.
+     SmallMutableArray RealWorld (Strict# a)
+  -> Int
+  -> Int
+  -> IO (SmallMutableArray RealWorld (Strict# a))
+unliftedCloneSmallMutableArray arr off len =
+  unsafeCoerce
+    (cloneSmallMutableArray (unsafeCoerce arr :: SmallMutableArray RealWorld a) off len
+      :: IO (SmallMutableArray RealWorld a))
+
+unliftedCopySmallMutableArray
+  :: SmallMutableArray RealWorld (Strict# a)
+  -> Int
+  -> SmallMutableArray RealWorld (Strict# a)
+  -> Int
+  -> Int
+  -> IO ()
+unliftedCopySmallMutableArray dst doff src soff len =
+  copySmallMutableArray
+    (unsafeCoerce dst) doff
+    (unsafeCoerce src) soff
+    len
+
+unliftedGetSizeofSmallMutableArray
+  :: SmallMutableArray RealWorld (Strict# a) -> IO Int
+unliftedGetSizeofSmallMutableArray arr =
+  getSizeofSmallMutableArray (unsafeCoerce arr)
 
 #if !MIN_VERSION_primitive(0,9,0)
 getSizeofSmallMutableArray :: SmallMutableArray RealWorld a -> IO Int
